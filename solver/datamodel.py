@@ -6,6 +6,7 @@ Excel layout is decoupled from the optimisation code.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Dict, List, Optional
@@ -15,14 +16,29 @@ import pandas as pd
 from .config import Params
 
 
-# Line-eligibility groups (spec §5.2).  Brand is separate from group.
+# Line-eligibility groups (spec §5.2).  These exact labels appear in the real
+# workbook's SKU_Master / Line_Master 'group' columns.
 GROUP_PURE = "1L-Pure"
-GROUP_CB = "1L-CB"        # 1L Classic / Bekhero
-GROUP_SMALL = "Small"     # 200 / 225 ml
+GROUP_CB = "1L-Classic/Bekhero"   # 1L Classic / Bekhero
+GROUP_SMALL = "200/225 Small"     # 200 / 225 ml
 GROUP_235 = "235ml"
 
-# Size (ml) keyed by the size label used in SKU_Master.
-SIZE_LITERS = {"1L": 1.0, "1000ml": 1.0, "235ml": 0.235, "200ml": 0.2, "225ml": 0.225}
+
+def size_to_liters(size: str) -> float:
+    """Parse a size label like '235 ML', '1 L', '500 ML' into liters."""
+    s = str(size).strip().lower().replace(" ", "")
+    m = re.match(r"([0-9]*\.?[0-9]+)\s*(ml|cl|l)?", s)
+    if not m:
+        return 1.0
+    num = float(m.group(1))
+    unit = m.group(2)
+    if unit == "ml":
+        return num / 1000.0
+    if unit == "cl":
+        return num / 100.0
+    if unit == "l":
+        return num
+    return num / 1000.0 if num >= 10 else num   # no unit: guess by magnitude
 
 
 @dataclass
@@ -41,23 +57,17 @@ class SKU:
     primary_line_cartons_h: float
     margin_EGP_per_carton: float
     priority_rank: int        # 1 = highest out-of-stock risk
+    # Normalised across all SKUs after parsing (rank 1 -> biggest weight) so the
+    # solver sheds the lowest-priority SKUs first.  Set by parse.py.
+    priority_weight: float = 1.0
 
     @property
     def size_liters(self) -> float:
-        return SIZE_LITERS.get(self.size, 1.0)
+        return size_to_liters(self.size)
 
     @property
     def liters_per_carton(self) -> float:
         return self.size_liters * self.packs_per_carton
-
-    @property
-    def priority_weight(self) -> float:
-        """Higher for higher-risk SKUs so they are expensive to drop.
-
-        priority_rank 1 is the most critical; we invert so rank 1 → biggest
-        weight.  Capped range keeps the penalty well-behaved.
-        """
-        return 1.0 + max(0, 10 - self.priority_rank) * 0.5
 
 
 @dataclass

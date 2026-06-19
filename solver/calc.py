@@ -35,12 +35,17 @@ class SKUCalc:
 
 
 def _dbnr_days(group: str, p) -> int:
-    return {
-        GROUP_PURE: p.dbnr_days_pure,
-        GROUP_CB: p.dbnr_days_classic,
-        GROUP_SMALL: p.dbnr_days_small,
-        GROUP_235: p.dbnr_days_235,
-    }.get(group, p.dbnr_days_classic)
+    """DBNR cycle-stock days for a group, matched tolerantly by label."""
+    g = str(group).lower()
+    if "pure" in g:
+        return p.dbnr_days_pure
+    if "235" in g:
+        return p.dbnr_days_235
+    if "small" in g or "200" in g or "225" in g:
+        return p.dbnr_days_small
+    if "classic" in g or "bekhero" in g:
+        return p.dbnr_days_classic
+    return p.dbnr_days_classic
 
 
 def compute_sku_calcs(data: ParsedData) -> Dict[str, SKUCalc]:
@@ -105,6 +110,11 @@ def _project_wk1_opening(data: ParsedData, code: str) -> float:
     Plus any In_Quality / Planned Wk0 production that releases by Wk1 Monday.
     """
     psi = data.psi_wk0.get(code, {})
+    # Prefer the owner's pre-computed projected opening when the workbook carries
+    # it (the green projWk1_open_TOTAL cell), so the solver matches what they see.
+    proj_total = psi.get("proj_total", 0.0)
+    if proj_total and proj_total > 0:
+        return proj_total
     juh_open = psi.get("juhayna_opening", 0.0)
     tiba_open = psi.get("tiba_opening", 0.0)
     production = psi.get("wk0_production", 0.0)

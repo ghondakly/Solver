@@ -26,7 +26,7 @@ pip install -r requirements.txt
 ## 2. Run (one command)
 
 ```bash
-python -m solver.main --workbook Dawlaya_Solver_Templates_v3.xlsx
+python -m solver.main --workbook Dawlya_Solver_Templates_v3.xlsx
 ```
 
 That runs the whole pipeline:
@@ -58,15 +58,36 @@ That runs the whole pipeline:
 
 ## 3. The input workbook
 
-The solver reads `Dawlaya_Solver_Templates_v3.xlsx`. If you don't have it yet,
-generate a sample you can edit:
+The solver reads the owner's template `Dawlya_Solver_Templates_v3.xlsx` (the
+real one is included in this repo). The parser is tolerant — it auto-detects the
+header row under each tab's title rows, accepts numeric or text line/SKU IDs
+(`6` or `L6`), comma-separated `eligible_lines`, and varied size labels
+(`235 ML`, `1 L`, `500 ML`).
+
+If you want a fresh sample skeleton to experiment with, generate one:
 
 ```bash
-python -m solver.main --make-template Dawlaya_Solver_Templates_v3.xlsx
+python -m solver.main --make-template sample.xlsx
 ```
 
-> **Note:** the supplied sample numbers are realistic but **not** the plant's
-> real figures — replace them with yours. The column layout is what matters.
+> **Note:** the `--make-template` numbers are illustrative, **not** the plant's
+> real figures. The real workbook is the reference input.
+
+**Things the workbook does not carry, supplied from the spec as documented
+defaults:**
+
+- **Pasteurizer L/h rates** (P1 7,500 · P2 16,000 · P3 16,000 · P6 26,000) and
+  which lines they feed (derived from each line's `pasteurizer` column).
+- **Changeover_Matrix** — when the tab is absent, the built-in rule applies:
+  switch *to* tomato/dark-berry → 8 h CIP; other flavor change or cross-brand →
+  4 h intermediate; same flavor → 1 h rinse; any size change forces ≥ 4 h.
+
+The pre-computed "green" tabs (`SafetyStock_Calc`, `Requirements_Preview`,
+`PSI_Wk0` projected opening, `SS_History` σ/COV) are **recomputed by the solver
+using the same formulas**, so the printed numbers match the workbook's green
+cells. The projected Wk1 opening is taken straight from `projWk1_open_TOTAL`
+when present. When sell-out **actuals** are missing in `SS_History_13wk`, σ falls
+back to `default_COV × demand` (exactly as the workbook does).
 
 Tabs read (missing/blank optional fields fall back to sensible defaults with a
 printed warning — the solver never crashes on a blank cell):

@@ -28,7 +28,7 @@ from .template import write_template
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Dawlaya production planning solver")
-    ap.add_argument("--workbook", "-w", default="Dawlaya_Solver_Templates_v3.xlsx",
+    ap.add_argument("--workbook", "-w", default="Dawlya_Solver_Templates_v3.xlsx",
                     help="input Excel workbook")
     ap.add_argument("--xlsx-out", default="plan_output.xlsx", help="output workbook")
     ap.add_argument("--json-out", default="plan.json", help="output JSON for the UI")

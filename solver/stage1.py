@@ -357,7 +357,10 @@ def solve_stage1(data: ParsedData, calcs: Dict[str, SKUCalc]) -> Stage1Result:
     # var only drives the external-WH cost and may sit loosely below the cap when
     # no external pallets are needed — an alternate optimum.)
     peak = max(wh_daily) if wh_daily else 0.0
-    total_cost = co_cost + ext_cost + lost_cost + under_ss_cost
+    # Headline total = the three cash components (spec §4/§13).  under_ss is a
+    # small modelling nudge to rebuild safety stock, not a cash cost, so it is
+    # reported separately and excluded from the total.
+    total_cost = co_cost + ext_cost + lost_cost
 
     return Stage1Result(
         status=status_str, objective=solver.objective_value, runs=runs,
@@ -392,13 +395,13 @@ def print_stage1_summary(res: Stage1Result, data: ParsedData) -> None:
     if res.status not in ("OPTIMAL", "FEASIBLE"):
         print(f"  INFEASIBLE: {res.infeasible_reason}")
         return
-    print(f"  total cost (EGP)      : {res.total_cost:,.0f}")
+    print(f"  total cost (EGP)      : {res.total_cost:,.0f}  (changeover + external WH + lost sales)")
     print(f"    changeover          : {res.changeover_cost:,.0f} "
           f"({res.changeover_hours_total:.0f} h, {len(res.runs)} runs)")
     print(f"    external WH          : {res.external_wh_cost:,.0f} "
           f"({res.external_pallets:.0f} pallets over 9,000)")
     print(f"    lost sales           : {res.lost_sales_cost:,.0f}")
-    print(f"    under safety stock   : {res.under_ss_cost:,.0f}")
+    print(f"  under-SS penalty (excl): {res.under_ss_cost:,.0f}  (soft SS-rebuild nudge)")
     total_unmet = sum(res.unmet_sales.values())
     print(f"  total lost sales (cartons): {total_unmet:,.0f}")
     print(f"  peak WH pallets       : {res.peak_pallets:,.0f} (cap 9,000)")

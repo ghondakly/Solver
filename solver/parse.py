@@ -10,12 +10,13 @@ Design goals:
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Callable, Dict, List
 
 import pandas as pd
 
 from . import flavors
-from .config import Params
+from .config import PASTEURIZER_RATED_DEFAULT, Params
 from .datamodel import (GROUP_235, GROUP_CB, GROUP_PURE, GROUP_SMALL, Line,
                         Pasteurizer, ParsedData, SKU)
 
@@ -35,14 +36,66 @@ def _norm(s: str) -> str:
     return str(s).strip().lower().replace(" ", "_").replace("-", "_").replace("/", "_")
 
 
+def _norm_id(v) -> str | None:
+    """Normalise an ID (line/SKU code) so numeric and text forms match.
+
+    Excel may hand us 6, 6.0, or '6' for the same line — collapse to '6'.
+    """
+    if v is None or (isinstance(v, float) and pd.isna(v)):
+        return None
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    if isinstance(v, int):
+        return str(v)
+    s = str(v).strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        return s[:-2]
+    return s
+
+
+def _looks_numeric(x) -> bool:
+    if isinstance(x, (int, float)):
+        return True
+    try:
+        float(str(x))
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def _find_header_row(raw: pd.DataFrame) -> int:
+    """Locate the real header row (the workbook puts title/blank rows on top).
+
+    The header is the first row with >=2 non-empty cells, at least two of which
+    are non-numeric labels (title rows have a single long sentence; data rows
+    lead with numeric codes)."""
+    for i in range(min(12, len(raw))):
+        cells = [x for x in raw.iloc[i].tolist()
+                 if pd.notna(x) and str(x).strip() != ""]
+        labels = [x for x in cells if isinstance(x, str) and not _looks_numeric(x)]
+        if len(cells) >= 2 and len(labels) >= 2:
+            return i
+    return 0
+
+
 def _read_sheet(xls: pd.ExcelFile, name: str, warn: Warner) -> pd.DataFrame | None:
-    """Read a sheet by tolerant name match; return None if absent."""
+    """Read a sheet by tolerant name match, auto-detecting the header row."""
     target = _norm(name)
-    for sheet in xls.sheet_names:
-        if _norm(sheet) == target:
-            return xls.parse(sheet)
-    warn(f"Tab '{name}' not found in workbook.")
-    return None
+    sheet = next((s for s in xls.sheet_names if _norm(s) == target), None)
+    if sheet is None:
+        warn(f"Tab '{name}' not found in workbook.")
+        return None
+    raw = xls.parse(sheet, header=None)
+    if raw.empty:
+        return raw
+    hdr = _find_header_row(raw)
+    cols = raw.iloc[hdr].tolist()
+    df = raw.iloc[hdr + 1:].copy()
+    df.columns = cols
+    df = df.dropna(how="all").reset_index(drop=True)
+    return df
 
 
 def _col(df: pd.DataFrame, *candidates: str) -> str | None:
@@ -90,13 +143,15 @@ def parse_workbook(path: str) -> ParsedData:
     if lm is not None:
         c_line = _col(lm, "line")
         c_grp = _col(lm, "group")
-        c_spd = _col(lm, "speed_cartons_h", "speed", "cartons_h")
+        c_spd = _col(lm, "speed_cartons_per_h", "speed_cartons_h", "speed", "cartons_h")
         c_oee = _col(lm, "OEE")
         c_pas = _col(lm, "pasteurizer", "past")
         for _, r in lm.iterrows():
             if c_line is None or pd.isna(r[c_line]):
                 continue
-            ln = str(r[c_line]).strip()
+            ln = _norm_id(r[c_line])
+            if ln is None:
+                continue
             lines[ln] = Line(
                 line=ln,
                 group=str(r[c_grp]).strip() if c_grp else "",
@@ -128,9 +183,16 @@ def parse_workbook(path: str) -> ParsedData:
             p = pasteurizers.setdefault(ln.pasteurizer, Pasteurizer(ln.pasteurizer, 0.0, []))
             if ln.line not in p.feeds_lines:
                 p.feeds_lines.append(ln.line)
+    # the workbook carries no pasteurizer rates — fall back to the spec defaults
     for p in pasteurizers.values():
         if p.rated_L_h <= 0:
-            warn(f"Pasteurizer {p.name} has no rated L/h; coupling not enforced for it.")
+            default = PASTEURIZER_RATED_DEFAULT.get(p.name)
+            if default:
+                p.rated_L_h = default
+                warn(f"Pasteurizer {p.name}: no rate in workbook; using spec "
+                     f"default {default:,.0f} L/h.")
+            else:
+                warn(f"Pasteurizer {p.name}: unknown rate; coupling not enforced.")
 
     # ---- SKU_Master --------------------------------------------------
     skus: Dict[str, SKU] = {}
@@ -153,13 +215,14 @@ def parse_workbook(path: str) -> ParsedData:
             "prio": ("priority_rank", "priority"),
         }.items()}
         for _, r in sm.iterrows():
-            if c["code"] is None or pd.isna(r[c["code"]]):
+            code = _norm_id(r[c["code"]]) if c["code"] else None
+            if code is None:
                 continue
-            code = str(r[c["code"]]).strip()
             group = str(r[c["group"]]).strip() if c["group"] else ""
             elig: List[str] = []
             if c["elig"] and pd.notna(r[c["elig"]]):
-                elig = [x.strip() for x in str(r[c["elig"]]).split(",") if x.strip()]
+                elig = [_norm_id(x) for x in str(r[c["elig"]]).split(",") if str(x).strip()]
+                elig = [x for x in elig if x is not None]
             if not elig:
                 elig = [ln for ln, lo in lines.items() if lo.group == group]
                 if not elig:
@@ -246,9 +309,9 @@ def parse_workbook(path: str) -> ParsedData:
         wk_cols = {col: _week_index(col) for col in df.columns}
         wk_cols = {k: v for k, v in wk_cols.items() if v is not None}
         for _, r in df.iterrows():
-            if c_code is None or pd.isna(r[c_code]):
+            code = _norm_id(r[c_code]) if c_code else None
+            if code is None:
                 continue
-            code = str(r[c_code]).strip()
             demand.setdefault(code, {})
             for col, w in wk_cols.items():
                 demand[code][w] = _num(r[col], 0.0)
@@ -258,18 +321,34 @@ def parse_workbook(path: str) -> ParsedData:
             demand[code].setdefault(w, 0.0)
 
     # ---- SS_History_13wk --------------------------------------------
+    # Workbook layout: F_H1..F_H13 (forecast) and A_H1..A_H13 (actual) per SKU,
+    # plus pre-computed mean/sigma/COV/bias.  We derive the error series here
+    # (calc.py recomputes sigma identically, and falls back to default COV when
+    # there is no usable history — which is the case in the template).
     ss_history: Dict[str, List[float]] = {c: [] for c in skus}
     sh = _read_sheet(xls, "SS_History_13wk", warn)
     if sh is not None:
         c_code = _col(sh, "code")
-        fcst_cols = sorted([col for col in sh.columns if _norm(col).startswith("fcst")])
-        act_cols = sorted([col for col in sh.columns if _norm(col).startswith("actual")])
+
+        def _idx(name: str) -> int:
+            m = re.search(r"(\d+)$", _norm(name))
+            return int(m.group(1)) if m else 0
+
+        fcst_cols = sorted([col for col in sh.columns
+                            if _norm(col).startswith(("f_h", "fcst"))], key=_idx)
+        act_cols = sorted([col for col in sh.columns
+                           if _norm(col).startswith(("a_h", "actual"))], key=_idx)
         for _, r in sh.iterrows():
-            if c_code is None or pd.isna(r[c_code]):
+            code = _norm_id(r[c_code]) if c_code else None
+            if code is None:
                 continue
-            code = str(r[c_code]).strip()
             errs = []
             for fc, ac in zip(fcst_cols, act_cols):
+                # an error needs a real actual sell-out; blank/zero actual means
+                # "no data" for that week -> let COV fall back (matches the
+                # workbook's SafetyStock_Calc, which uses default COV here).
+                if pd.isna(r[ac]) or _num(r[ac]) <= 0:
+                    continue
                 errs.append(_num(r[ac]) - _num(r[fc]))
             ss_history[code] = errs
 
@@ -279,16 +358,19 @@ def parse_workbook(path: str) -> ParsedData:
     if psi is not None:
         c_code = _col(psi, "code")
         fields = {
-            "juhayna_opening": _col(psi, "juhayna_opening", "juhayna_opening", "plant_opening"),
-            "tiba_opening": _col(psi, "tiba_opening"),
-            "wk0_production": _col(psi, "wk0_production", "production"),
-            "ship_to_tiba": _col(psi, "ship_to_tiba", "shipped_to_tiba"),
-            "sellout": _col(psi, "sellout", "sell_out"),
+            "juhayna_opening": _col(psi, "open_Juhayna_now", "juhayna_opening", "plant_opening"),
+            "tiba_opening": _col(psi, "open_Tiba_now", "tiba_opening"),
+            "wk0_production": _col(psi, "Wk0_production", "wk0_production", "production"),
+            "ship_to_tiba": _col(psi, "Wk0_ship_to_Tiba", "ship_to_tiba", "shipped_to_tiba"),
+            "sellout": _col(psi, "Wk0_sellout_Tiba", "sellout", "sell_out"),
+            # owner's pre-computed projected Wk1 opening (used directly if present)
+            "proj_total": _col(psi, "projWk1_open_TOTAL", "projWk1_open_total",
+                               "proj_wk1_open_total"),
         }
         for _, r in psi.iterrows():
-            if c_code is None or pd.isna(r[c_code]):
+            code = _norm_id(r[c_code]) if c_code else None
+            if code is None:
                 continue
-            code = str(r[c_code]).strip()
             psi_wk0[code] = {k: _num(r[col]) if col else 0.0 for k, col in fields.items()}
 
     # ---- In_Quality --------------------------------------------------
@@ -300,7 +382,8 @@ def parse_workbook(path: str) -> ParsedData:
         c_rel = _col(iq, "release_date")
         c_comp = _col(iq, "completion_date")
         for _, r in iq.iterrows():
-            if c_code is None or pd.isna(r[c_code]):
+            code = _norm_id(r[c_code]) if c_code else None
+            if code is None:
                 continue
             rel = _as_date(r[c_rel]) if c_rel else None
             if rel is None and c_comp:
@@ -308,28 +391,50 @@ def parse_workbook(path: str) -> ParsedData:
                 if comp:
                     rel = comp + dt.timedelta(days=params.QC_release_days)
             in_quality.append({
-                "code": str(r[c_code]).strip(),
+                "code": code,
                 "cartons": _num(r[c_cart]) if c_cart else 0.0,
                 "release_date": rel,
             })
 
     # ---- Planned_Production -----------------------------------------
+    # Workbook layout is WIDE: code, name, group, then one column per calendar
+    # date (datetime header).  Also accept a long (code, date, cartons) layout.
     planned_production: Dict[str, Dict[str, float]] = {}
     pp = _read_sheet(xls, "Planned_Production", warn)
     if pp is not None:
         c_code = _col(pp, "code")
-        c_date = _col(pp, "date")
         c_cart = _col(pp, "cartons")
+        c_date = _col(pp, "date")
+        date_cols = [col for col in pp.columns if _as_date(col) is not None]
         for _, r in pp.iterrows():
-            if c_code is None or pd.isna(r[c_code]):
+            code = _norm_id(r[c_code]) if c_code else None
+            if code is None:
                 continue
-            d = _as_date(r[c_date]) if c_date else None
-            if d is None:
-                continue
-            code = str(r[c_code]).strip()
             planned_production.setdefault(code, {})
-            planned_production[code][d.isoformat()] = (
-                planned_production[code].get(d.isoformat(), 0.0) + _num(r[c_cart]))
+            if date_cols:                       # wide format
+                for col in date_cols:
+                    qty = _num(r[col], 0.0)
+                    if qty > 0:
+                        iso = _as_date(col).isoformat()
+                        planned_production[code][iso] = (
+                            planned_production[code].get(iso, 0.0) + qty)
+            elif c_date is not None:            # long format
+                d = _as_date(r[c_date])
+                if d is not None:
+                    iso = d.isoformat()
+                    planned_production[code][iso] = (
+                        planned_production[code].get(iso, 0.0)
+                        + (_num(r[c_cart]) if c_cart else 0.0))
+
+    # ---- priority weights -------------------------------------------
+    # Normalise priority_rank across all SKUs so the solver sheds the lowest
+    # priority first.  rank 1 (highest out-of-stock risk) -> biggest weight.
+    if skus:
+        ranks = [s.priority_rank for s in skus.values()]
+        rmin, rmax = min(ranks), max(ranks)
+        span = (rmax - rmin) or 1
+        for s in skus.values():
+            s.priority_weight = 1.0 + (rmax - s.priority_rank) / span * 4.0
 
     # ---- Wk1 calendar dates -----------------------------------------
     wk1_monday = params.plan_start_date + dt.timedelta(days=7)

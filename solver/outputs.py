@@ -68,8 +68,8 @@ def _cost_rows(s1: Stage1Result) -> List[dict]:
         {"item": "Changeover cost (EGP)", "value": round(s1.changeover_cost, 2)},
         {"item": "External warehouse cost (EGP)", "value": round(s1.external_wh_cost, 2)},
         {"item": "Lost sales cost (EGP)", "value": round(s1.lost_sales_cost, 2)},
-        {"item": "Under safety-stock cost (EGP)", "value": round(s1.under_ss_cost, 2)},
         {"item": "TOTAL cost (EGP)", "value": round(s1.total_cost, 2)},
+        {"item": "Under safety-stock penalty (excl. from total)", "value": round(s1.under_ss_cost, 2)},
         {"item": "External pallets (over 9,000)", "value": round(s1.external_pallets, 1)},
         {"item": "Number of changeovers (runs)", "value": len(s1.runs)},
         {"item": "Total changeover hours", "value": round(s1.changeover_hours_total, 2)},
@@ -131,22 +131,26 @@ def _drp_rows(data: ParsedData, s1: Stage1Result) -> List[dict]:
         rel = r.date + dt.timedelta(days=p.QC_release_days)
         releases.append((rel, r.cartons))
 
-    tiba_opening = sum(v.get("tiba_opening", 0.0) for v in data.psi_wk0.values())
+    # network on-hand released stock available to serve Wk1 sales = plant FG
+    # (open_Juhayna_now, already past QC) + Tiba on-hand (open_Tiba_now).
+    on_hand = sum(v.get("juhayna_opening", 0.0) + v.get("tiba_opening", 0.0)
+                  for v in data.psi_wk0.values())
     total_weekly_sales = sum(d.get(1, 0.0) for d in data.demand.values())
     daily_ship = total_weekly_sales / 7.0
 
-    horizon = [data.wk1_days[0] + dt.timedelta(days=i) for i in range(14)]
+    # DRP is the Wk1 daily shipment-out curve (spec DRP_Daily_W1).
+    horizon = list(data.wk1_days)
     rows = []
     cum_ship = 0.0
     for d in horizon:
         cum_releases = sum(c for rel, c in releases if rel <= d)
-        cum_avail = tiba_opening + cum_releases
+        cum_avail = on_hand + cum_releases
         cum_ship += daily_ship
         rows.append({
             "date": d.isoformat(),
             "cumulative_available": round(cum_avail, 1),
             "cumulative_shipment_plan": round(cum_ship, 1),
-            "tiba_on_hand": round(cum_avail - cum_ship, 1),
+            "stock_on_hand": round(cum_avail - cum_ship, 1),
             "feasible": cum_avail >= cum_ship,
         })
     return rows

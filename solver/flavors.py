@@ -28,12 +28,26 @@ def all_flavors() -> List[str]:
     return sorted(DARK_OR_TOMATO | PULPY | LIGHT)
 
 
+# Substrings that mark a staining flavor (workbook spellings vary / truncate,
+# e.g. 'pomegran', 'mixed berr', 'red grape').
+DARK_SUBSTRINGS = ("tomato", "pomegran", "red grape", "redgrape", "grape", "berr")
+
+
+def _norm_flavor(f: str) -> str:
+    return str(f).strip().lower().replace("_", " ")
+
+
+def _is_dark(flavor: str) -> bool:
+    f = _norm_flavor(flavor)
+    return any(sub in f for sub in DARK_SUBSTRINGS)
+
+
 def base_changeover_hours(from_flavor: str, to_flavor: str) -> float:
     """Default flavor->flavor changeover hours (the matrix cell)."""
-    f, t = from_flavor.lower(), to_flavor.lower()
+    f, t = _norm_flavor(from_flavor), _norm_flavor(to_flavor)
     if f == t:
         return RINSE_HOURS                 # same family -> quick rinse
-    if t in DARK_OR_TOMATO:
+    if _is_dark(t):
         return FULL_CIP_HOURS              # switching to a staining flavor
     return INTERMEDIATE_HOURS             # any other flavor change
 

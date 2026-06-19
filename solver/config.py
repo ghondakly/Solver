@@ -48,6 +48,16 @@ DEFAULTS: Dict[str, object] = {
     "kg_per_liter": 1.0,
 }
 
+# Pasteurizer rated throughput (L/h) and the line groups they feed (spec §5.3).
+# The workbook does not carry these, so they live here as the documented default.
+PASTEURIZER_RATED_DEFAULT = {"P1": 7500.0, "P2": 16000.0, "P3": 16000.0, "P6": 26000.0}
+
+# Tolerant aliases: workbook parameter label (normalized) -> Params field.
+COST_POLICY_ALIASES = {
+    "global_oee": "default_OEE",
+    "oee": "default_OEE",
+}
+
 
 @dataclass
 class Params:
@@ -88,14 +98,36 @@ class Params:
         the defaults above.  `warn(msg)` is the project's warning sink.
         """
         known = {f.name for f in fields(cls)}
+        known_norm = {f.name.lower(): f.name for f in fields(cls) if f.name != "plan_start_date"}
         kwargs: Dict[str, object] = {}
         for key, value in raw.items():
             if value is None or (isinstance(value, str) and not value.strip()):
                 continue
             norm = _normalize_key(key)
-            if norm in known and norm != "plan_start_date":
-                kwargs[norm] = _coerce_like_default(norm, value, warn)
+            field_name = _match_field(norm, known_norm)
+            if field_name and field_name != "plan_start_date":
+                kwargs[field_name] = _coerce_like_default(field_name, value, warn)
         params = cls(**kwargs)
+
+        # DBNR cycle-stock days come in as group-labelled rows in Cost_Policy.
+        for key, value in raw.items():
+            if value is None:
+                continue
+            nk = _normalize_key(key)
+            target = None
+            if nk in ("1l_pure", "pure") or (nk.endswith("pure")):
+                target = "dbnr_days_pure"
+            elif "classic" in nk or "bekhero" in nk:
+                target = "dbnr_days_classic"
+            elif "small" in nk or "200_225" in nk or nk.startswith("200"):
+                target = "dbnr_days_small"
+            elif nk == "235ml" or nk == "235":
+                target = "dbnr_days_235"
+            if target:
+                try:
+                    setattr(params, target, int(round(float(value))))
+                except (TypeError, ValueError):
+                    pass
 
         # plan_start_date can arrive under several names
         for alias in ("plan_start_date", "wk0_monday_date", "wk0_monday",
@@ -109,6 +141,24 @@ class Params:
             warn("Cost_Policy: no plan-start / Wk0 Monday date found; "
                  "using today's date as the calendar anchor.")
         return params
+
+
+def _match_field(norm_key: str, known_norm: Dict[str, str]):
+    """Map a normalized Cost_Policy label to a Params field name.
+
+    Handles unit suffixes (e.g. 'changeover_cost_per_hour_egp_h') by prefix
+    matching, and a small alias table (e.g. 'global_oee' -> default_OEE).
+    """
+    if norm_key in COST_POLICY_ALIASES:
+        return COST_POLICY_ALIASES[norm_key]
+    if norm_key in known_norm:
+        return known_norm[norm_key]
+    # longest known field that the key starts with (avoids 'oee' eating others)
+    best = None
+    for fn_norm, fn in known_norm.items():
+        if norm_key.startswith(fn_norm) and (best is None or len(fn_norm) > len(best[0])):
+            best = (fn_norm, fn)
+    return best[1] if best else None
 
 
 def _normalize_key(key: str) -> str:
