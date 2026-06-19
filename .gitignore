@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Solver outputs (regenerated on each run)
+plan_output.xlsx
+plan.json
